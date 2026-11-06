@@ -1,0 +1,87 @@
+"""Tests for AuditPulse AI Server-Sent Events (SSE) streaming endpoint."""
+
+import json
+import httpx
+import pytest
+from app.main import app
+
+
+@pytest.mark.anyio
+async def test_sse_stream_pr_audit_path():
+    """Verify that /api/v1/agent/stream yields formatted SSE events for PR reviews and ends with [DONE]."""
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        async with client.stream(
+            "POST",
+            "/api/v1/agent/stream",
+            json={"query": "Perform audit on https://github.com/AuditPulse-AI/contracts/pull/42"},
+        ) as response:
+            assert response.status_code == 200
+            assert "text/event-stream" in response.headers["content-type"]
+
+            data_events = []
+            async for line in response.aiter_lines():
+                if line.startswith("data: "):
+                    payload = line[6:].strip()
+                    data_events.append(payload)
+
+            # Ensure we received multiple events and the final terminal marker
+            assert len(data_events) >= 3
+            assert data_events[-1] == "[DONE]"
+
+            # Parse JSON events prior to [DONE]
+            json_events = [json.loads(ev) for ev in data_events[:-1]]
+
+            # Verify nodes executed in sequence
+            node_names = [ev["node"] for ev in json_events]
+            assert "router_node" in node_names
+            assert "static_analysis_node" in node_names
+            assert "synthesis_node" in node_names
+
+            # Verify static analysis findings present
+            static_node_ev = next(ev for ev in json_events if ev["node"] == "static_analysis_node")
+            assert "static_analysis_results" in static_node_ev
+            assert static_node_ev["static_analysis_results"]["status"] == "completed"
+
+            # Verify synthesis completion
+            synthesis_ev = json_events[-1]
+            assert synthesis_ev["is_complete"] is True
+            assert len(synthesis_ev["report"]) > 0
+            assert "Security Review" in synthesis_ev["report"]
+
+
+@pytest.mark.anyio
+async def test_sse_stream_code_query_path():
+    """Verify that /api/v1/agent/stream correctly routes code queries to retriever and streams citations."""
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        async with client.stream(
+            "POST",
+            "/api/v1/agent/stream",
+            json={"query": "How is reentrancy prevented in the vault contract?"},
+        ) as response:
+            assert response.status_code == 200
+
+            data_events = []
+            async for line in response.aiter_lines():
+                if line.startswith("data: "):
+                    data_events.append(line[6:].strip())
+
+            assert data_events[-1] == "[DONE]"
+            json_events = [json.loads(ev) for ev in data_events[:-1]]
+
+            node_names = [ev["node"] for ev in json_events]
+            assert "router_node" in node_names
+            assert "retriever_node" in node_names
+            assert "synthesis_node" in node_names
+
+            # Check that retrieved docs were sent
+            retriever_ev = next(ev for ev in json_events if ev["node"] == "retriever_node")
+            assert len(retriever_ev["retrieved_docs"]) >= 1
+
+            synthesis_ev = json_events[-1]
+            assert synthesis_ev["is_complete"] is True
+            assert "AuditPulse AI Code & Policy Context Report" in synthesis_ev["report"]
+
