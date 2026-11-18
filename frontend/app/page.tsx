@@ -246,9 +246,12 @@ export default function Home() {
     setActiveTab("stream");
 
     try {
+      const apiBase = (
+        process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
+      ).replace(/\/+$/, "");
       const streamUrl =
         process.env.NEXT_PUBLIC_STREAM_URL ||
-        "http://localhost:8000/api/v1/agent/stream";
+        `${apiBase}/api/v1/agent/stream`;
       const response = await fetch(streamUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

@@ -1,0 +1,43 @@
+# Render Infrastructure as Code Blueprint for AuditPulse AI
+# Documentation: https://render.com/docs/blueprint-spec
+
+services:
+  # ============================================================================
+  # AuditPulse AI FastAPI Backend Service
+  # ============================================================================
+  - type: web
+    name: auditpulse-backend
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    region: oregon
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: 8000
+      - key: HOST
+        value: 0.0.0.0
+      - key: PYTHONUNBUFFERED
+        value: "1"
+
+      # Qdrant Vector Search URL (e.g. Qdrant Cloud cluster or self-hosted instance)
+      # Defaults to in-memory fallback (:memory:) if left empty
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+
+      # LLM Providers (OpenAI / Groq)
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+
+      # GitHub Webhook & API credentials for automated PR code reviews
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+
