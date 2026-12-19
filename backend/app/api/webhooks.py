@@ -16,6 +16,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from app.agent.graph import agent_app
 from app.agent.state import create_initial_state
+from app.db import compute_audit_metrics, save_audit
 from app.integrations.github import (
     GitHubClient,
     PRInfo,
@@ -99,6 +100,22 @@ async def _run_audit_and_comment(pr_info: PRInfo, client: GitHubClient) -> Dict[
     # Post the review back to GitHub
     api_response = await client.post_review(pr_info, review)
 
+    # Persist completed webhook audit in SQLite
+    saved_audit_id: Optional[int] = None
+    try:
+        metrics = compute_audit_metrics(static_results)
+        saved_audit_id = save_audit(
+            source="webhook",
+            query_or_pr=pr_url,
+            health_score=metrics["health_score"],
+            critical_count=metrics["critical_count"],
+            medium_count=metrics["medium_count"],
+            low_count=metrics["low_count"],
+            markdown_report=review_body or report_markdown,
+        )
+    except Exception:
+        saved_audit_id = None
+
     logger.info(
         "Audit complete for %s/%s#%d — posted review (%s)",
         pr_info.owner,
@@ -112,6 +129,7 @@ async def _run_audit_and_comment(pr_info: PRInfo, client: GitHubClient) -> Dict[
         "event": event,
         "findings_count": len(findings),
         "review_posted": "error" not in api_response,
+        "audit_id": saved_audit_id,
         "agent_result": result,
     }
 

@@ -1,28 +1,37 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import dynamic from "next/dynamic";
 import {
   Shield,
   Activity,
   Code2,
-  Terminal,
-  Play,
   CheckCircle2,
   AlertTriangle,
   FileCode2,
-  Cpu,
-  Layers,
-  Database,
   RefreshCw,
   Sliders,
-  ChevronRight,
-  ExternalLink,
   GitPullRequest,
   Check,
   Zap,
+  History,
 } from "lucide-react";
 import { AgentStreamViewer, StreamEvent } from "@/components/AgentStreamViewer";
+
+interface AuditHistoryItem {
+  id: number;
+  source: string;
+  query_or_pr: string;
+  health_score: number;
+  critical_count: number;
+  medium_count: number;
+  low_count: number;
+  markdown_report?: string;
+  created_at: string;
+}
+
+const getApiBase = () =>
+  (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
 // Dynamically load Monaco Editor
 const Editor = dynamic(() => import("@monaco-editor/react"), { ssr: false });
@@ -122,6 +131,53 @@ export default function Home() {
   const [mediumCount, setMediumCount] = useState(0);
   const [lowCount, setLowCount] = useState(0);
   const [healthScore, setHealthScore] = useState(100);
+
+  // Recent Audits History state
+  const [recentAudits, setRecentAudits] = useState<AuditHistoryItem[]>([]);
+  const [selectedAuditId, setSelectedAuditId] = useState<number | null>(null);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+
+  const fetchRecentAudits = useCallback(async () => {
+    setIsLoadingHistory(true);
+    try {
+      const resp = await fetch(`${getApiBase()}/api/v1/audits?limit=15`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (Array.isArray(data.audits)) {
+        setRecentAudits(data.audits);
+      }
+    } catch {
+      // Backend offline fallback
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchRecentAudits();
+  }, [fetchRecentAudits]);
+
+  const loadAuditFromHistory = async (auditId: number) => {
+    try {
+      const resp = await fetch(`${getApiBase()}/api/v1/audits/${auditId}`);
+      if (!resp.ok) return;
+      const detail: AuditHistoryItem = await resp.json();
+      setSelectedAuditId(detail.id);
+      setQueryInput(detail.query_or_pr);
+      setCriticalCount(detail.critical_count);
+      setMediumCount(detail.medium_count);
+      setLowCount(detail.low_count);
+      setHealthScore(detail.health_score);
+      setFinalReport(detail.markdown_report || "");
+      setStaticResults(null);
+      setRetrievedDocs(null);
+      setStreamEvents([]);
+      setNodeHistory(["router_node", "static_analysis_node", "synthesis_node"]);
+      setActiveTab("stream");
+    } catch {
+      // Ignore transient fetch errors
+    }
+  };
 
   // Handle incoming SSE stream events
   const handleStreamEvent = (event: StreamEvent) => {
@@ -246,9 +302,7 @@ export default function Home() {
     setActiveTab("stream");
 
     try {
-      const apiBase = (
-        process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
-      ).replace(/\/+$/, "");
+      const apiBase = getApiBase();
       const streamUrl =
         process.env.NEXT_PUBLIC_STREAM_URL ||
         `${apiBase}/api/v1/agent/stream`;
@@ -297,6 +351,7 @@ export default function Home() {
     } finally {
       setIsStreaming(false);
       setActiveNode(null);
+      fetchRecentAudits();
     }
   };
 
@@ -454,6 +509,86 @@ export default function Home() {
             >
               <Sliders className="h-5 w-5" />
             </button>
+          </div>
+        </aside>
+
+        {/* Recent Audits Sidebar */}
+        <aside className="hidden lg:flex w-64 flex-col border-r border-slate-800/80 bg-slate-950/50 overflow-hidden">
+          <div className="flex h-10 items-center justify-between border-b border-slate-800/80 px-3 text-xs">
+            <span className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-slate-400">
+              <History className="h-3.5 w-3.5 text-cyan-400" />
+              Recent Audits
+            </span>
+            <button
+              onClick={fetchRecentAudits}
+              disabled={isLoadingHistory}
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 transition"
+              title="Refresh audit history"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isLoadingHistory ? "animate-spin" : ""}`}
+              />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+            {recentAudits.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 p-4 text-center text-[11px] text-slate-500">
+                No persisted audits yet. Run an audit or trigger a webhook to populate history.
+              </div>
+            ) : (
+              recentAudits.map((item) => {
+                const isSelected = selectedAuditId === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => loadAuditFromHistory(item.id)}
+                    className={`w-full text-left rounded-lg border p-2.5 transition ${
+                      isSelected
+                        ? "border-cyan-500/60 bg-cyan-950/30"
+                        : "border-slate-800/80 bg-slate-900/40 hover:border-slate-700 hover:bg-slate-900/80"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                          item.source === "webhook"
+                            ? "bg-indigo-500/20 text-indigo-300 border border-indigo-500/30"
+                            : "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
+                        }`}
+                      >
+                        {item.source}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold ${
+                          item.health_score >= 80
+                            ? "text-emerald-400"
+                            : item.health_score >= 60
+                            ? "text-amber-400"
+                            : "text-red-400"
+                        }`}
+                      >
+                        {item.health_score}%
+                      </span>
+                    </div>
+                    <p className="truncate text-[11px] font-mono text-slate-200">
+                      {item.query_or_pr}
+                    </p>
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500">
+                      <span>
+                        C:{item.critical_count} M:{item.medium_count} L:{item.low_count}
+                      </span>
+                      <span>
+                        {new Date(item.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
           </div>
         </aside>
 

@@ -2,9 +2,12 @@ fastapi
 uvicorn
 langgraph
 langchain-core
+langchain-openai
+openai
 qdrant-client
 rank-bm25
 ragas>=0.2.14,<0.3.0
 pytest
 python-dotenv
 httpx
+ruff

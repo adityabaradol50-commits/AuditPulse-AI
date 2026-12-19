@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.agent.graph import agent_app
 from app.agent.state import create_initial_state
+from app.db import compute_audit_metrics, save_audit
 
 router = APIRouter(prefix="/api/v1/agent", tags=["agent-stream"])
+
+# Input guardrails for stream requests
+MAX_BODY_BYTES = 16_384
+MAX_QUERY_CHARS = 10_000
+MAX_PR_URL_CHARS = 512
 
 
 class StreamAuditRequest(BaseModel):
@@ -72,6 +78,24 @@ async def generate_agent_stream(
 
                 is_complete = node_name == "synthesis_node"
 
+                saved_audit_id: Optional[int] = None
+                if is_complete:
+                    try:
+                        metrics = compute_audit_metrics(
+                            accumulated.get("static_analysis_results")
+                        )
+                        saved_audit_id = save_audit(
+                            source="ui",
+                            query_or_pr=accumulated.get("pr_url") or query,
+                            health_score=metrics["health_score"],
+                            critical_count=metrics["critical_count"],
+                            medium_count=metrics["medium_count"],
+                            low_count=metrics["low_count"],
+                            markdown_report=accumulated.get("report", ""),
+                        )
+                    except Exception:
+                        saved_audit_id = None
+
                 # Construct SSE event payload
                 event_data = {
                     "node": node_name,
@@ -84,6 +108,7 @@ async def generate_agent_stream(
                     ),
                     "report": accumulated.get("report", ""),
                     "is_complete": is_complete,
+                    "audit_id": saved_audit_id,
                 }
 
                 yield f"data: {json.dumps(event_data)}\n\n"
@@ -103,11 +128,47 @@ async def generate_agent_stream(
 
 
 @router.post("/stream")
-async def stream_agent_execution(request: StreamAuditRequest) -> StreamingResponse:
+async def stream_agent_execution(raw_request: Request) -> StreamingResponse:
     """Stream real-time LangGraph node execution steps and audit synthesis report.
 
-    Yields Server-Sent Events (SSE) as each node executes, culminating in `data: [DONE]`.
+    Enforces payload/query size guardrails and yields Server-Sent Events (SSE)
+    as each node executes, culminating in `data: [DONE]`.
     """
+    raw_body = await raw_request.body()
+    if len(raw_body) > MAX_BODY_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Request payload too large ({len(raw_body)} bytes > {MAX_BODY_BYTES} limit).",
+        )
+
+    try:
+        payload_dict = json.loads(raw_body)
+        request = StreamAuditRequest.model_validate(payload_dict)
+    except (json.JSONDecodeError, ValueError, ValidationError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid stream request payload: {exc}")
+
+    if not request.query or not request.query.strip():
+        raise HTTPException(status_code=400, detail="Query must not be empty.")
+
+    if len(request.query) > MAX_QUERY_CHARS:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Query exceeds maximum length of {MAX_QUERY_CHARS} characters.",
+        )
+
+    if request.pr_url is not None:
+        pr_clean = request.pr_url.strip()
+        if len(pr_clean) > MAX_PR_URL_CHARS:
+            raise HTTPException(
+                status_code=413,
+                detail=f"pr_url exceeds maximum length of {MAX_PR_URL_CHARS} characters.",
+            )
+        if pr_clean and not pr_clean.startswith(("http://", "https://")):
+            raise HTTPException(
+                status_code=400,
+                detail="pr_url must be a valid HTTP or HTTPS URL.",
+            )
+
     return StreamingResponse(
         generate_agent_stream(query=request.query, pr_url=request.pr_url),
         media_type="text/event-stream",

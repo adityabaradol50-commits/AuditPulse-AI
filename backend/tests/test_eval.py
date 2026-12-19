@@ -37,8 +37,8 @@ class TestDatasetSchema:
     """Validate benchmark dataset structure and content."""
 
     def test_benchmark_items_count(self) -> None:
-        """There should be exactly 4 benchmark items."""
-        assert len(BENCHMARK_ITEMS) == 4
+        """There should be 15 diverse security benchmark items."""
+        assert len(BENCHMARK_ITEMS) == 15
 
     def test_benchmark_items_are_dataclass(self) -> None:
         """Each item is a BenchmarkItem dataclass instance."""
@@ -104,7 +104,7 @@ class TestDatasetSchema:
         assert "contexts" in ds.column_names
         assert "ground_truth" in ds.column_names
         assert "answer" in ds.column_names
-        assert len(ds) == 4
+        assert len(ds) == 15
 
 
 # ──────────────────────────────────────────────────────────────
@@ -154,17 +154,17 @@ class TestRunEvaluation:
         assert eval_result.threshold == 0.80
 
     def test_run_evaluation_dataframe(self, eval_result: EvaluationResult) -> None:
-        """Result DataFrame has 4 rows and required metric columns."""
+        """Result DataFrame has 15 rows and required metric columns."""
         df = eval_result.df
         assert isinstance(df, pd.DataFrame)
-        assert len(df) == 4
+        assert len(df) == 15
         for col in ("context_precision", "context_recall", "faithfulness", "answer_relevance"):
             assert col in df.columns
 
     def test_run_evaluation_details_list(self, eval_result: EvaluationResult) -> None:
         """Details is a list of dicts, one per sample."""
         assert isinstance(eval_result.details, list)
-        assert len(eval_result.details) == 4
+        assert len(eval_result.details) == 15
         for record in eval_result.details:
             assert isinstance(record, dict)
 
@@ -252,7 +252,7 @@ class TestAuditEvaluator:
         evaluator = AuditEvaluator(use_mock=True)
         df = evaluator.evaluate(get_benchmark_dataset(), use_mock=True)
         assert isinstance(df, pd.DataFrame)
-        assert len(df) == 4
+        assert len(df) == 15
 
     def test_evaluate_empty_dataset(self) -> None:
         """evaluate() on an empty list returns an empty DataFrame."""

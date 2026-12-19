@@ -6,6 +6,7 @@ deterministic dense vector embeddings, and in-memory/local Qdrant initialization
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import math
 import os
@@ -74,21 +75,14 @@ def tokenize_code(text: str) -> List[str]:
     return tokens
 
 
-def chunk_code(
+def _chunk_by_lines(
     content: str,
-    file_path: str = "snippet.code",
+    file_path: str,
     chunk_size: int = 30,
     overlap: int = 5,
     extra_metadata: Optional[Dict[str, Any]] = None,
 ) -> List[CodeChunk]:
-    """Split source code content into overlapping line-based chunks.
-
-    Retains line boundaries and line numbering so that audit findings can
-    pinpoint exact code lines.
-    """
-    if not content or not content.strip():
-        return []
-
+    """Fallback overlapping line-based code chunker."""
     lines = content.splitlines()
     total_lines = len(lines)
     chunks: List[CodeChunk] = []
@@ -135,6 +129,130 @@ def chunk_code(
         start_idx += step
 
     return chunks
+
+
+def _chunk_python_ast(
+    content: str,
+    file_path: str,
+    extra_metadata: Optional[Dict[str, Any]] = None,
+) -> Optional[List[CodeChunk]]:
+    """Split Python source code cleanly at top-level function/class AST boundaries.
+
+    Returns ``None`` on syntax errors or when no function/class definitions
+    are present so the caller can fall back to line-based chunking.
+    """
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return None
+
+    ast_defs = [
+        node
+        for node in ast.iter_child_nodes(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+    if not ast_defs:
+        return None
+
+    lines = content.splitlines()
+    total_lines = len(lines)
+    chunks: List[CodeChunk] = []
+    base_meta = dict(extra_metadata or {})
+    cursor = 1  # 1-indexed next line not yet emitted
+
+    def _emit_module_span(span_start: int, span_end: int) -> None:
+        if span_start > span_end:
+            return
+        span_lines = lines[span_start - 1 : span_end]
+        span_text = "\n".join(span_lines)
+        if not span_text.strip():
+            return
+        meta = {**base_meta, "chunking": "ast", "ast_type": "module_block"}
+        chunks.append(
+            CodeChunk(
+                chunk_id=f"{file_path}#L{span_start}-L{span_end}",
+                content=span_text,
+                file_path=file_path,
+                start_line=span_start,
+                end_line=span_end,
+                metadata=meta,
+            )
+        )
+
+    for node in sorted(ast_defs, key=lambda n: n.lineno):
+        dec_lines = [d.lineno for d in getattr(node, "decorator_list", [])]
+        start_line = min(dec_lines + [node.lineno])
+        end_line = int(getattr(node, "end_lineno", None) or node.lineno)
+
+        if start_line > cursor:
+            _emit_module_span(cursor, start_line - 1)
+
+        block_lines = lines[start_line - 1 : end_line]
+        block_text = "\n".join(block_lines)
+        if block_text.strip():
+            kind = (
+                "class"
+                if isinstance(node, ast.ClassDef)
+                else "async_function"
+                if isinstance(node, ast.AsyncFunctionDef)
+                else "function"
+            )
+            meta = {
+                **base_meta,
+                "chunking": "ast",
+                "ast_type": kind,
+                "symbol_name": node.name,
+            }
+            chunks.append(
+                CodeChunk(
+                    chunk_id=f"{file_path}#L{start_line}-L{end_line}",
+                    content=block_text,
+                    file_path=file_path,
+                    start_line=start_line,
+                    end_line=end_line,
+                    metadata=meta,
+                )
+            )
+        cursor = max(cursor, end_line + 1)
+
+    if cursor <= total_lines:
+        _emit_module_span(cursor, total_lines)
+
+    return chunks if chunks else None
+
+
+def chunk_code(
+    content: str,
+    file_path: str = "snippet.code",
+    chunk_size: int = 30,
+    overlap: int = 5,
+    extra_metadata: Optional[Dict[str, Any]] = None,
+) -> List[CodeChunk]:
+    """Split source code into chunks using AST boundaries for Python files.
+
+    Falls back to overlapping line-based chunking for non-Python files
+    (e.g. Solidity, TS/JS, Markdown), Python scripts without function/class
+    definitions, or files with syntax errors.
+    """
+    if not content or not content.strip():
+        return []
+
+    if file_path.lower().endswith(".py"):
+        ast_chunks = _chunk_python_ast(
+            content=content,
+            file_path=file_path,
+            extra_metadata=extra_metadata,
+        )
+        if ast_chunks is not None:
+            return ast_chunks
+
+    return _chunk_by_lines(
+        content=content,
+        file_path=file_path,
+        chunk_size=chunk_size,
+        overlap=overlap,
+        extra_metadata=extra_metadata,
+    )
 
 
 def load_source_files(
@@ -196,13 +314,29 @@ def load_source_files(
     return loaded_files
 
 
-def generate_dense_embedding(text: str, dim: int = 64) -> List[float]:
-    """Generate a deterministic unit-normalized dense embedding for text.
+def _l2_normalize(vec: List[float]) -> List[float]:
+    """L2-normalize a dense vector, returning a unit vector."""
+    norm = math.sqrt(sum(x * x for x in vec))
+    if norm > 0.0:
+        return [float(x / norm) for x in vec]
+    if vec:
+        normalized = [0.0] * len(vec)
+        normalized[0] = 1.0
+        return normalized
+    return vec
 
-    Uses a fast hashing projection to produce consistent semantic-like dense
-    vectors with cosine similarity. This allows local and offline execution
-    without requiring external LLM API tokens.
-    """
+
+def _fit_dimension(vec: List[float], dim: int) -> List[float]:
+    """Resize vector to match the configured Qdrant collection dimension."""
+    if len(vec) == dim:
+        return _l2_normalize(vec)
+    if len(vec) > dim:
+        return _l2_normalize(vec[:dim])
+    return _l2_normalize(vec + [0.0] * (dim - len(vec)))
+
+
+def _generate_deterministic_embedding(text: str, dim: int = 64) -> List[float]:
+    """Deterministic unit-normalized hashing projection for offline/mock execution."""
     if not text:
         return [0.0] * dim
 
@@ -225,12 +359,75 @@ def generate_dense_embedding(text: str, dim: int = 64) -> List[float]:
         sign2 = 1.0 if (digest[5] % 2 == 0) else -1.0
         vec[idx2] += sign2 * 0.5
 
-    # L2 normalize
-    norm = math.sqrt(sum(x * x for x in vec))
-    if norm > 0.0:
-        return [float(x / norm) for x in vec]
-    vec[0] = 1.0
-    return vec
+    return _l2_normalize(vec)
+
+
+def _generate_openai_embedding(text: str, dim: int, api_key: str) -> List[float]:
+    """Generate a dense embedding via OpenAI Embeddings API."""
+    from openai import OpenAI
+
+    model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
+    client = OpenAI(api_key=api_key, timeout=10.0)
+    response = client.embeddings.create(
+        input=text,
+        model=model,
+        dimensions=dim,
+    )
+    embedding = list(response.data[0].embedding)
+    return _fit_dimension(embedding, dim)
+
+
+def _generate_local_embedding(
+    text: str, dim: int, model_name: str
+) -> Optional[List[float]]:
+    """Optionally compute local embeddings via FastEmbed or SentenceTransformers."""
+    try:
+        from fastembed import TextEmbedding  # type: ignore[import-not-found]
+
+        embedder = TextEmbedding(model_name=model_name)
+        vec = list(next(embedder.embed([text])))
+        return _fit_dimension([float(x) for x in vec], dim)
+    except Exception:
+        pass
+
+    try:
+        from sentence_transformers import SentenceTransformer  # type: ignore[import-not-found]
+
+        model = SentenceTransformer(model_name)
+        vec = model.encode(text, normalize_embeddings=True).tolist()
+        return _fit_dimension([float(x) for x in vec], dim)
+    except Exception:
+        return None
+
+
+def generate_dense_embedding(
+    text: str, dim: int = 64, use_api: Optional[bool] = None
+) -> List[float]:
+    """Generate a unit-normalized dense embedding for text.
+
+    Uses OpenAI Embeddings when ``OPENAI_API_KEY`` is configured (or an optional
+    local model via ``LOCAL_EMBEDDING_MODEL``), and falls back gracefully to the
+    deterministic hashing projection when offline or when no API key is set.
+    """
+    if not text:
+        return [0.0] * dim
+
+    if use_api is not False:
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if api_key:
+            try:
+                return _generate_openai_embedding(text, dim=dim, api_key=api_key)
+            except Exception:
+                # Graceful fallback on transient network, auth, or quota errors
+                pass
+
+        local_model = os.getenv("LOCAL_EMBEDDING_MODEL", "").strip()
+        if local_model:
+            local_vec = _generate_local_embedding(text, dim=dim, model_name=local_model)
+            if local_vec is not None:
+                return local_vec
+
+    return _generate_deterministic_embedding(text, dim=dim)
 
 
 def get_qdrant_client(

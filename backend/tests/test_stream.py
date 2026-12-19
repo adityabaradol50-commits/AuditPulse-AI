@@ -85,3 +85,46 @@ async def test_sse_stream_code_query_path():
             assert synthesis_ev["is_complete"] is True
             assert "AuditPulse AI Code & Policy Context Report" in synthesis_ev["report"]
 
+
+@pytest.mark.anyio
+async def test_sse_stream_input_guardrails():
+    """Verify input validation and payload/query size guardrails on /api/v1/agent/stream."""
+    from app.api.stream import MAX_BODY_BYTES, MAX_PR_URL_CHARS, MAX_QUERY_CHARS
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        # 1. Empty / whitespace query -> 400
+        resp_empty = await client.post("/api/v1/agent/stream", json={"query": "   "})
+        assert resp_empty.status_code == 400
+
+        # 2. Oversized query -> 413
+        resp_long_query = await client.post(
+            "/api/v1/agent/stream", json={"query": "A" * (MAX_QUERY_CHARS + 1)}
+        )
+        assert resp_long_query.status_code == 413
+
+        # 3. Oversized raw body -> 413
+        oversized_raw = json.dumps({"query": "x", "extra": "B" * (MAX_BODY_BYTES + 100)})
+        resp_big_body = await client.post(
+            "/api/v1/agent/stream",
+            content=oversized_raw,
+            headers={"Content-Type": "application/json"},
+        )
+        assert resp_big_body.status_code == 413
+
+        # 4. Invalid pr_url scheme -> 400
+        resp_bad_pr = await client.post(
+            "/api/v1/agent/stream",
+            json={"query": "Audit PR", "pr_url": "ftp://github.com/org/repo/pull/1"},
+        )
+        assert resp_bad_pr.status_code == 400
+
+        # 5. Oversized pr_url -> 413
+        resp_long_pr = await client.post(
+            "/api/v1/agent/stream",
+            json={"query": "Audit PR", "pr_url": "https://github.com/" + "a" * MAX_PR_URL_CHARS},
+        )
+        assert resp_long_pr.status_code == 413
+
+

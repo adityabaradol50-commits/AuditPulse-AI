@@ -357,3 +357,78 @@ def test_hybrid_retriever_sync_and_edge_cases():
     ws_res = retriever.retrieve_sync("   ", top_n=5)
     assert ws_res == []
 
+
+def test_dense_embedding_openai_and_fallback(monkeypatch):
+    """Test real OpenAI embedding integration path and graceful offline fallback."""
+    from app.rag import indexer
+
+    # 1. With OPENAI_API_KEY set, calls _generate_openai_embedding
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-fake-key")
+    called = {"count": 0}
+
+    def fake_openai_embed(text: str, dim: int, api_key: str):
+        called["count"] += 1
+        assert api_key == "sk-test-fake-key"
+        return [1.0] + [0.0] * (dim - 1)
+
+    monkeypatch.setattr(indexer, "_generate_openai_embedding", fake_openai_embed)
+    emb = generate_dense_embedding("reentrancy check", dim=16)
+    assert called["count"] == 1
+    assert len(emb) == 16
+    assert emb[0] == 1.0
+
+    # 2. If OpenAI raises, falls back cleanly to deterministic embedding
+    def failing_openai_embed(text: str, dim: int, api_key: str):
+        raise RuntimeError("API unreachable")
+
+    monkeypatch.setattr(indexer, "_generate_openai_embedding", failing_openai_embed)
+    fallback_emb = generate_dense_embedding("reentrancy check", dim=16)
+    assert len(fallback_emb) == 16
+    assert fallback_emb == generate_dense_embedding("reentrancy check", dim=16, use_api=False)
+
+
+def test_chunk_code_python_ast_boundaries():
+    """Verify AST-aware chunking splits Python code cleanly at function and class boundaries."""
+    py_source = (
+        "import os\n"
+        "\n"
+        "def helper_one(x: int) -> int:\n"
+        "    \"\"\"Return x doubled.\"\"\"\n"
+        "    return x * 2\n"
+        "\n"
+        "async def async_handler(req):\n"
+        "    \"\"\"Handle async request.\"\"\"\n"
+        "    return req\n"
+        "\n"
+        "class Auditor:\n"
+        "    \"\"\"Audit runner.\"\"\"\n"
+        "    def run(self):\n"
+        "        return True\n"
+    )
+    chunks = chunk_code(py_source, file_path="service.py")
+    # Expect module preamble + 3 top-level symbols
+    symbols = [c.metadata.get("symbol_name") for c in chunks if c.metadata.get("symbol_name")]
+    assert symbols == ["helper_one", "async_handler", "Auditor"]
+
+    fn_chunk = next(c for c in chunks if c.metadata.get("symbol_name") == "helper_one")
+    assert fn_chunk.start_line == 3
+    assert fn_chunk.end_line == 5
+    assert "Return x doubled." in fn_chunk.content
+    assert fn_chunk.metadata["ast_type"] == "function"
+
+    cls_chunk = next(c for c in chunks if c.metadata.get("symbol_name") == "Auditor")
+    assert cls_chunk.start_line == 11
+    assert cls_chunk.end_line == 14
+    assert cls_chunk.metadata["ast_type"] == "class"
+
+
+def test_chunk_code_ast_syntax_error_fallback():
+    """Verify invalid Python syntax falls back cleanly to overlapping line chunking."""
+    broken_py = "def broken(:\n" + "\n".join([f"x = {i}" for i in range(1, 35)])
+    chunks = chunk_code(broken_py, file_path="broken.py", chunk_size=15, overlap=3)
+    assert len(chunks) > 1
+    assert chunks[0].start_line == 1
+    assert chunks[0].end_line == 15
+
+
+

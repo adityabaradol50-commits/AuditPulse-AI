@@ -20,22 +20,25 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 import pandas as pd
 from datasets import Dataset
 
-# Attempt importing Ragas components
-try:
-    from ragas import evaluate as ragas_evaluate
-    from ragas.metrics import (
-        context_precision,
-        context_recall,
-        faithfulness,
-        answer_relevancy as answer_relevance,
-    )
-    RAGAS_AVAILABLE = True
-except Exception:
-    RAGAS_AVAILABLE = False
-    context_precision = None
-    context_recall = None
-    faithfulness = None
-    answer_relevance = None
+def _load_ragas() -> Optional[tuple[Any, List[Any]]]:
+    """Lazily import Ragas so mock runs avoid ragas's nest_asyncio side effect."""
+    try:
+        from ragas import evaluate as ragas_evaluate
+        from ragas.metrics import (
+            answer_relevancy as answer_relevance,
+            context_precision,
+            context_recall,
+            faithfulness,
+        )
+
+        return ragas_evaluate, [
+            context_precision,
+            context_recall,
+            faithfulness,
+            answer_relevance,
+        ]
+    except Exception:
+        return None
 
 from eval.dataset import (
     get_benchmark_dataset,
@@ -161,15 +164,17 @@ class AuditEvaluator:
         has_key = bool(os.getenv("OPENAI_API_KEY"))
         self.use_mock = use_mock if use_mock is not None else not has_key
 
-        if RAGAS_AVAILABLE and not self.use_mock:
-            self.ragas_metrics = metrics or [
-                context_precision,
-                context_recall,
-                faithfulness,
-                answer_relevance,
-            ]
-        else:
-            self.ragas_metrics = []
+        self._custom_metrics = list(metrics) if metrics is not None else None
+        self.ragas_metrics: Sequence[Any] = []
+        self._ragas_evaluate: Any = None
+
+        if not self.use_mock:
+            loaded = _load_ragas()
+            if loaded is not None:
+                self._ragas_evaluate, default_metrics = loaded
+                self.ragas_metrics = (
+                    self._custom_metrics if self._custom_metrics is not None else default_metrics
+                )
 
     def evaluate_sample(self, sample: Dict[str, Any]) -> Dict[str, float]:
         """Evaluate a single benchmark item."""
@@ -200,22 +205,34 @@ class AuditEvaluator:
                 ]
             )
 
-        if not should_mock and RAGAS_AVAILABLE and os.getenv("OPENAI_API_KEY"):
-            try:
-                ragas_ds = (
-                    dataset
-                    if isinstance(dataset, Dataset)
-                    else get_ragas_dataset(samples)
-                )
-                result = ragas_evaluate(ragas_ds, metrics=self.ragas_metrics)
-                df = result.to_pandas()
-                # Rename answer_relevancy to answer_relevance if present
-                if "answer_relevancy" in df.columns:
-                    df.rename(columns={"answer_relevancy": "answer_relevance"}, inplace=True)
-                return df
-            except Exception:
-                # Fallback to deterministic scoring on API errors
-                pass
+        if not should_mock and os.getenv("OPENAI_API_KEY"):
+            if self._ragas_evaluate is None:
+                loaded = _load_ragas()
+                if loaded is not None:
+                    self._ragas_evaluate, default_metrics = loaded
+                    if not self.ragas_metrics:
+                        self.ragas_metrics = (
+                            self._custom_metrics
+                            if self._custom_metrics is not None
+                            else default_metrics
+                        )
+
+            if self._ragas_evaluate is not None:
+                try:
+                    ragas_ds = (
+                        dataset
+                        if isinstance(dataset, Dataset)
+                        else get_ragas_dataset(samples)
+                    )
+                    result = self._ragas_evaluate(ragas_ds, metrics=self.ragas_metrics)
+                    df = result.to_pandas()
+                    # Rename answer_relevancy to answer_relevance if present
+                    if "answer_relevancy" in df.columns:
+                        df.rename(columns={"answer_relevancy": "answer_relevance"}, inplace=True)
+                    return df
+                except Exception:
+                    # Fallback to deterministic scoring on API errors
+                    pass
 
         # Mock / Deterministic evaluation execution
         records = []

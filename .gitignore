@@ -46,6 +46,11 @@ next-env.d.ts
 .env.production.local
 *.env
 
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+
 # IDE & OS
 .vscode/
 .idea/

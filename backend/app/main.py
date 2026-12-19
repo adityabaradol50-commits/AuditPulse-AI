@@ -5,8 +5,10 @@ from pydantic import BaseModel
 
 from app.agent.graph import agent_app
 from app.agent.state import create_initial_state
+from app.api.audits import router as audits_router
 from app.api.stream import router as stream_router
 from app.api.webhooks import router as webhooks_router
+from app.db import init_db
 
 app = FastAPI(
     title="AuditPulse AI Backend",
@@ -22,8 +24,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Initialize audit history database
+init_db()
+
 # Register SSE streaming router
 app.include_router(stream_router)
+
+# Register audit history router
+app.include_router(audits_router)
 
 # Register GitHub webhooks router
 app.include_router(webhooks_router, prefix="/api/v1/github")
@@ -50,6 +58,7 @@ def root():
         "docs_url": "/docs",
         "health_url": "/health",
         "stream_url": "/api/v1/agent/stream",
+        "audits_url": "/api/v1/audits",
         "webhook_url": "/api/v1/github/webhook",
     }
 
