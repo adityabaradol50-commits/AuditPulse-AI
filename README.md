@@ -10,9 +10,9 @@
   <img src="https://img.shields.io/badge/Next.js-14_App_Router-black?logo=next.js&logoColor=white" alt="Next.js 14" />
   <img src="https://img.shields.io/badge/LangGraph-State_Machine-orange?logo=langchain&logoColor=white" alt="LangGraph" />
   <img src="https://img.shields.io/badge/RAG-Hybrid_Qdrant_%2B_BM25-red?logo=qdrant&logoColor=white" alt="Hybrid RAG" />
-  <img src="https://img.shields.io/badge/Ragas_Eval-0.8494_Score-success" alt="Ragas Score" />
+  <img src="https://img.shields.io/badge/Ragas_Eval-0.8807_Score-success" alt="Ragas Score" />
   <img src="https://img.shields.io/badge/Docker_Compose-Containerized-2496ED?logo=docker&logoColor=white" alt="Docker" />
-  <img src="https://img.shields.io/badge/Tests-76%2B_Passing-brightgreen" alt="Tests" />
+  <img src="https://img.shields.io/badge/Tests-115_Passing-brightgreen" alt="Tests" />
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT" />
 </p>
 
