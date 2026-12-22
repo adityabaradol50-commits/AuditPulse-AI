@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Dict, List, Optional, Sequence, TypedDict
+from typing import Annotated, Any, Dict, List, NotRequired, Optional, Sequence, TypedDict
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.message import add_messages
@@ -18,6 +18,8 @@ class AgentState(TypedDict):
     static_analysis_results: Dict[str, Any]
     current_step: str
     node_history: List[str]
+    pr_files: NotRequired[List[Dict[str, str]]]
+    skipped_files: NotRequired[List[str]]
 
 
 def create_initial_state(
@@ -25,13 +27,15 @@ def create_initial_state(
     pr_url: Optional[str] = None,
     messages: Optional[Sequence[BaseMessage]] = None,
     initial_docs: Optional[List[Dict[str, Any]]] = None,
+    pr_files: Optional[List[Dict[str, str]]] = None,
+    skipped_files: Optional[List[str]] = None,
 ) -> AgentState:
     """Helper factory to instantiate an AgentState with defaults."""
     initial_messages: List[BaseMessage] = (
         list(messages) if messages is not None else [HumanMessage(content=query)]
     )
 
-    return {
+    state: AgentState = {
         "messages": initial_messages,
         "query": query,
         "pr_url": pr_url,
@@ -40,4 +44,9 @@ def create_initial_state(
         "current_step": "init",
         "node_history": [],
     }
+    if pr_files is not None:
+        state["pr_files"] = pr_files
+    if skipped_files is not None:
+        state["skipped_files"] = skipped_files
+    return state
 

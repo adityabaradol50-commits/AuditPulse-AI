@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 from dataclasses import dataclass, field
 from typing import (
     Any,
@@ -223,10 +224,21 @@ def reciprocal_rank_fusion(
     return results
 
 
+def _load_cross_encoder(model_name: str) -> Any:
+    """Lazily load a sentence-transformers CrossEncoder if installed."""
+    try:
+        from sentence_transformers import CrossEncoder  # type: ignore[import-not-found]
+
+        return CrossEncoder(model_name)
+    except Exception:
+        return None
+
+
 class HybridRetriever:
     """Hybrid Retriever combining Qdrant dense vector search and BM25Okapi sparse search.
 
-    Uses Reciprocal Rank Fusion (RRF) to merge and re-rank context candidates.
+    Uses Reciprocal Rank Fusion (RRF) to merge and re-rank context candidates,
+    with optional cross-encoder reranking when ``RERANKER_MODEL`` is configured.
     Supports in-memory Qdrant fallback for zero-dependency local execution.
     """
 
@@ -241,6 +253,10 @@ class HybridRetriever:
         ] = None,
         embedding_dim: int = 64,
         rrf_k: int = 60,
+        reranker_model: Optional[str] = None,
+        rerank_fn: Optional[
+            Callable[[str, List[str]], Union[Sequence[float], Awaitable[Sequence[float]]]]
+        ] = None,
     ) -> None:
         self.collection_name = collection_name
         self.embedding_dim = embedding_dim
@@ -248,6 +264,13 @@ class HybridRetriever:
         self.embed_fn = embed_fn or (
             lambda text: generate_dense_embedding(text, dim=self.embedding_dim)
         )
+        env_reranker = os.getenv("RERANKER_MODEL", "").strip()
+        self.reranker_model: Optional[str] = (
+            reranker_model if reranker_model is not None else (env_reranker or None)
+        )
+        self.rerank_fn = rerank_fn
+        self._cross_encoder: Any = None
+        self._reranker_loaded: bool = False
 
         # Initialize Qdrant Client (in-memory fallback if not supplied)
         self.client = qdrant_client or get_qdrant_client(in_memory=True)
@@ -528,15 +551,87 @@ class HybridRetriever:
             top_n=fuse_top,
         )
 
+    def _resolve_reranker(self) -> Any:
+        """Lazily resolve a cross-encoder instance if configured and installed."""
+        if not self.reranker_model:
+            return None
+        if not self._reranker_loaded:
+            self._cross_encoder = _load_cross_encoder(self.reranker_model)
+            self._reranker_loaded = True
+        return self._cross_encoder
+
+    async def rerank(
+        self,
+        query: str,
+        candidates: Sequence[RetrievedItem],
+        top_n: int = 5,
+    ) -> List[RetrievedItem]:
+        """Rerank fused RRF candidates with a cross-encoder if configured.
+
+        Falls back to existing RRF order if no reranker is configured,
+        ``sentence_transformers`` is unavailable, or scoring raises an error.
+        """
+        items = list(candidates)
+        if not items:
+            return []
+
+        passages = [item.content for item in items]
+        scores: Optional[Sequence[float]] = None
+
+        if self.rerank_fn is not None:
+            try:
+                raw_scores = self.rerank_fn(query, passages)
+                if inspect.isawaitable(raw_scores):
+                    scores = await raw_scores
+                else:
+                    scores = raw_scores
+            except Exception:
+                scores = None
+        elif self.reranker_model:
+            model = self._resolve_reranker()
+            if model is not None:
+                try:
+                    pairs = [(query, text) for text in passages]
+                    raw_scores = await asyncio.to_thread(model.predict, pairs)
+                    scores = [float(s) for s in raw_scores]
+                except Exception:
+                    scores = None
+
+        if scores is None or len(scores) != len(items):
+            return items[:top_n]
+
+        rescored: List[RetrievedItem] = []
+        for item, rerank_score in zip(items, scores):
+            meta = dict(item.metadata)
+            meta["rrf_score"] = item.score
+            rescored.append(
+                RetrievedItem(
+                    chunk_id=item.chunk_id,
+                    content=item.content,
+                    file_path=item.file_path,
+                    start_line=item.start_line,
+                    end_line=item.end_line,
+                    score=float(rerank_score),
+                    dense_rank=item.dense_rank,
+                    sparse_rank=item.sparse_rank,
+                    metadata=meta,
+                )
+            )
+
+        rescored.sort(key=lambda it: it.score, reverse=True)
+        return rescored[:top_n]
+
     async def retrieve(self, query: str, top_n: int = 5) -> List[RetrievedItem]:
-        """Perform full hybrid retrieval using dense search, sparse BM25 search, and RRF.
+        """Perform full hybrid retrieval using dense search, sparse BM25 search, RRF, and optional reranking.
 
         Returns top_n context items with complete metadata (file path, code snippet, line numbers).
         """
         if not query or not query.strip():
             return []
 
-        fetch_limit = max(top_n * 2, 10)
+        rerank_enabled = self.rerank_fn is not None or bool(self.reranker_model)
+        candidate_pool = max(top_n, 12) if rerank_enabled else top_n
+        fetch_limit = max(candidate_pool * 2, 15) if rerank_enabled else max(top_n * 2, 10)
 
         # Run dense and sparse search
         dense_hits, sparse_hits = await asyncio.gather(
@@ -549,10 +644,13 @@ class HybridRetriever:
             dense_hits=dense_hits,
             sparse_hits=sparse_hits,
             k=self.rrf_k,
-            top_n=top_n,
+            top_n=candidate_pool,
         )
 
-        return fused
+        if rerank_enabled:
+            return await self.rerank(query=query, candidates=fused, top_n=top_n)
+
+        return fused[:top_n]
 
     def retrieve_sync(self, query: str, top_n: int = 5) -> List[RetrievedItem]:
         """Synchronous wrapper for retrieve."""

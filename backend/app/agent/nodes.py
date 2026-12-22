@@ -535,17 +535,47 @@ def run_pattern_checks(code: str, file_path: str) -> List[Dict[str, Any]]:
     return findings
 
 
-def _extract_code_targets(state: AgentState) -> List[Tuple[str, str]]:
-    """Collect (file_path, code) targets from state/query or default PR fixture."""
+def _extract_code_targets(state: AgentState) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """Collect (file_path, code) targets and any skipped noisy files."""
+    from app.integrations.github import (
+        extract_code_from_patch,
+        filter_unified_diff,
+        should_ignore_file,
+    )
+
     targets: List[Tuple[str, str]] = []
+    skipped: List[str] = list(state.get("skipped_files") or [])
     query = state.get("query", "") or ""
 
-    # 1. Explicit code/diff passed in state (flexible keys via .get)
+    # 1. Filtered PR files passed from GitHub webhook / caller
+    pr_files = state.get("pr_files") or []
+    for entry in pr_files:
+        fpath = str(entry.get("file_path") or entry.get("filename") or "")
+        content = str(entry.get("content") or "")
+        if not fpath:
+            continue
+        if should_ignore_file(fpath):
+            if fpath not in skipped:
+                skipped.append(fpath)
+            continue
+        if content.strip():
+            targets.append((fpath, content))
+
+    # 2. Explicit code/diff passed in state
     explicit_code = state.get("code") or state.get("diff")  # type: ignore[typeddict-item]
     if isinstance(explicit_code, str) and explicit_code.strip():
-        targets.append(("submitted_code.py", explicit_code))
+        if "diff --git " in explicit_code:
+            filtered_diff, diff_skipped = filter_unified_diff(explicit_code)
+            for s in diff_skipped:
+                if s not in skipped:
+                    skipped.append(s)
+            cleaned = extract_code_from_patch(filtered_diff)
+            if cleaned.strip():
+                targets.append(("pr_diff.py", cleaned))
+        else:
+            targets.append(("submitted_code.py", explicit_code))
 
-    # 2. Fenced code blocks embedded in query
+    # 3. Fenced code blocks embedded in query
     for idx, match in enumerate(CODE_BLOCK_PATTERN.finditer(query), start=1):
         lang = (match.group(1) or "").strip().lower()
         body = match.group(2)
@@ -554,11 +584,11 @@ def _extract_code_targets(state: AgentState) -> List[Tuple[str, str]]:
         ext = ".sol" if lang in ("sol", "solidity") else ".py"
         targets.append((f"inline_snippet_{idx}{ext}", body))
 
-    # 3. Default PR demonstration targets when inspecting a PR URL without inline diff
-    if not targets:
+    # 4. Default PR demonstration targets when inspecting a PR URL without inline diff
+    if not targets and not pr_files:
         targets.extend(_DEFAULT_PR_SAMPLES)
 
-    return targets
+    return targets, skipped
 
 
 # ----------------------------------------------------------------------------
@@ -640,7 +670,7 @@ async def retriever_node(state: AgentState) -> Dict[str, Any]:
 def static_analysis_node(state: AgentState) -> Dict[str, Any]:
     """Execute real Ruff static analysis + complementary security pattern checks."""
     pr_url = state.get("pr_url") or "https://github.com/org/repo/pull/1"
-    targets = _extract_code_targets(state)
+    targets, skipped_files = _extract_code_targets(state)
 
     all_findings: List[Dict[str, Any]] = []
     files_analyzed: List[str] = []
@@ -686,6 +716,7 @@ def static_analysis_node(state: AgentState) -> Dict[str, Any]:
         "engines": engines,
         "ruff_executed": ruff_executed,
         "files_analyzed": files_analyzed,
+        "skipped_files": skipped_files,
         "summary": {
             "total_issues": len(deduped_findings),
             "critical": critical,

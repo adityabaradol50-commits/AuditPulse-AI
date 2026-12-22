@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.agent.graph import agent_app
 from app.agent.state import create_initial_state
+from app.api.rate_limit import enforce_rate_limit
 from app.db import compute_audit_metrics, save_audit
 
 router = APIRouter(prefix="/api/v1/agent", tags=["agent-stream"])
@@ -131,9 +132,15 @@ async def generate_agent_stream(
 async def stream_agent_execution(raw_request: Request) -> StreamingResponse:
     """Stream real-time LangGraph node execution steps and audit synthesis report.
 
-    Enforces payload/query size guardrails and yields Server-Sent Events (SSE)
-    as each node executes, culminating in `data: [DONE]`.
+    Enforces rate limits and payload/query size guardrails and yields Server-Sent
+    Events (SSE) as each node executes, culminating in `data: [DONE]`.
     """
+    enforce_rate_limit(
+        request=raw_request,
+        scope="stream",
+        env_var="RATE_LIMIT_STREAM_PER_MIN",
+        default_limit=30,
+    )
     raw_body = await raw_request.body()
     if len(raw_body) > MAX_BODY_BYTES:
         raise HTTPException(

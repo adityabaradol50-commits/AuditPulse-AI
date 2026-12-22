@@ -177,3 +177,112 @@ async def test_webhook_audit_persists_to_sqlite():
     assert stored["source"] == "webhook"
     assert "pull/101" in stored["query_or_pr"]
     assert stored["critical_count"] >= 1
+
+
+def test_postgres_url_detection_and_operations(monkeypatch):
+    """Verify DATABASE_URL PostgreSQL routing with mocked SQLAlchemy engine."""
+    from contextlib import contextmanager
+    from unittest.mock import MagicMock
+
+    from app import db
+
+    # Clear SQLite override so DATABASE_URL is consulted
+    set_db_path(None)
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/auditpulse")
+
+    assert db.get_database_url() == "postgresql://user:pass@localhost:5432/auditpulse"
+    assert db.is_postgres_configured() is True
+
+    executed_sql: list[str] = []
+
+    class FakeResult:
+        def __init__(self, scalar_val=None, rows=None):
+            self._scalar = scalar_val
+            self._rows = rows or []
+
+        def scalar(self):
+            return self._scalar
+
+        def mappings(self):
+            return self
+
+        def __iter__(self):
+            return iter(self._rows)
+
+        def first(self):
+            return self._rows[0] if self._rows else None
+
+    class FakeConn:
+        def execute(self, stmt, params=None):
+            sql_text = str(stmt)
+            executed_sql.append(sql_text)
+            if "INSERT INTO audits" in sql_text:
+                return FakeResult(scalar_val=42)
+            if "WHERE id = :audit_id" in sql_text:
+                return FakeResult(
+                    rows=[
+                        {
+                            "id": 42,
+                            "source": "webhook",
+                            "query_or_pr": "https://github.com/org/repo/pull/9",
+                            "health_score": 75,
+                            "critical_count": 1,
+                            "medium_count": 0,
+                            "low_count": 0,
+                            "markdown_report": "# PG Report",
+                            "created_at": "2026-12-22T00:00:00+00:00",
+                        }
+                    ]
+                )
+            if "SELECT" in sql_text:
+                return FakeResult(
+                    rows=[
+                        {
+                            "id": 42,
+                            "source": "webhook",
+                            "query_or_pr": "https://github.com/org/repo/pull/9",
+                            "health_score": 75,
+                            "critical_count": 1,
+                            "medium_count": 0,
+                            "low_count": 0,
+                            "created_at": "2026-12-22T00:00:00+00:00",
+                        }
+                    ]
+                )
+            return FakeResult()
+
+    fake_engine = MagicMock()
+
+    @contextmanager
+    def _begin():
+        yield FakeConn()
+
+    @contextmanager
+    def _connect():
+        yield FakeConn()
+
+    fake_engine.begin = _begin
+    fake_engine.connect = _connect
+    monkeypatch.setattr(db, "_get_pg_engine", lambda url: fake_engine)
+
+    inserted_id = save_audit(
+        source="webhook",
+        query_or_pr="https://github.com/org/repo/pull/9",
+        health_score=75,
+        critical_count=1,
+        medium_count=0,
+        low_count=0,
+        markdown_report="# PG Report",
+    )
+    assert inserted_id == 42
+
+    listed = list_audits(limit=5)
+    assert len(listed) == 1
+    assert listed[0]["id"] == 42
+
+    fetched = get_audit(42)
+    assert fetched is not None
+    assert fetched["markdown_report"] == "# PG Report"
+    assert any("SERIAL PRIMARY KEY" in s for s in executed_sql)
+    assert any("RETURNING id" in s for s in executed_sql)
+

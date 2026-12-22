@@ -437,3 +437,116 @@ class TestRunAuditAndComment:
         # The mock static_analysis_node always produces a CRITICAL finding
         assert result["event"] == "REQUEST_CHANGES"
         assert result["findings_count"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# 7. Rate Limiting & Smart Diff Filtering Tests
+# ---------------------------------------------------------------------------
+
+
+class TestRateLimitingAndDiffFiltering:
+    """Verify sliding-window rate limits and lockfile/minified/binary filtering."""
+
+    def test_should_ignore_noise_files(self) -> None:
+        from app.integrations.github import should_ignore_file
+
+        for noisy in (
+            "package-lock.json",
+            "frontend/yarn.lock",
+            "pnpm-lock.yaml",
+            "static/vendor.min.js",
+            "assets/styles.min.css",
+            "docs/diagram.png",
+            "images/logo.jpg",
+            "whitepaper.pdf",
+            "backend/__pycache__/main.cpython-314.pyc",
+        ):
+            assert should_ignore_file(noisy) is True, f"Expected ignore for {noisy}"
+
+        for valid in (
+            "backend/app/main.py",
+            "contracts/VaultDeposit.sol",
+            "frontend/app/page.tsx",
+        ):
+            assert should_ignore_file(valid) is False, f"Unexpected ignore for {valid}"
+
+    def test_filter_pr_files_and_unified_diff(self) -> None:
+        from app.integrations.github import filter_pr_files, filter_unified_diff
+
+        files = [
+            {"filename": "package-lock.json", "patch": "@@ -1 +1 @@\n+lock"},
+            {"filename": "dist/app.min.js", "patch": "+eval('x')"},
+            {"filename": "logo.png", "patch": ""},
+            {"filename": "backend/app/service.py", "patch": "@@ -1 +1 @@\n+eval(user_input)"},
+        ]
+        kept, skipped = filter_pr_files(files)
+        assert [f["filename"] for f in kept] == ["backend/app/service.py"]
+        assert set(skipped) == {"package-lock.json", "dist/app.min.js", "logo.png"}
+
+        raw_diff = (
+            "diff --git a/yarn.lock b/yarn.lock\n"
+            "index 111..222 100644\n"
+            "--- a/yarn.lock\n"
+            "+++ b/yarn.lock\n"
+            "@@ -1 +1 @@\n"
+            "+something\n"
+            "diff --git a/backend/api.py b/backend/api.py\n"
+            "index 333..444 100644\n"
+            "--- a/backend/api.py\n"
+            "+++ b/backend/api.py\n"
+            "@@ -1 +1 @@\n"
+            "+print('ok')\n"
+        )
+        filtered_diff, diff_skipped = filter_unified_diff(raw_diff)
+        assert diff_skipped == ["yarn.lock"]
+        assert "backend/api.py" in filtered_diff
+        assert "yarn.lock" not in filtered_diff
+
+    @pytest.mark.anyio
+    async def test_webhook_audit_filters_pr_files_before_analysis(self, sample_pr_info: PRInfo) -> None:
+        from app.api.webhooks import _run_audit_and_comment
+
+        client = GitHubClient(webhook_secret="", api_token="fake")
+        client.fetch_pr_files = AsyncMock(  # type: ignore[method-assign]
+            return_value=[
+                {"filename": "package-lock.json", "patch": "+API_KEY = 'secret1234567890'"},
+                {"filename": "web/bundle.min.js", "patch": "+eval(x)"},
+                {"filename": "app/handler.py", "patch": "@@ -1 +1 @@\n+def handle(x):\n+    return eval(x)"},
+            ]
+        )
+        client.post_review = AsyncMock(return_value={"id": 3})  # type: ignore[method-assign]
+
+        result = await _run_audit_and_comment(sample_pr_info, client)
+        static_res = result["agent_result"]["static_analysis_results"]
+        assert static_res["files_analyzed"] == ["app/handler.py"]
+        assert set(static_res["skipped_files"]) == {"package-lock.json", "web/bundle.min.js"}
+        assert any(f["file"] == "app/handler.py" for f in static_res["findings"])
+
+    def test_webhook_endpoint_rate_limiting(self, monkeypatch) -> None:
+        from app.api.rate_limit import reset_rate_limiter
+        from app.main import app
+
+        reset_rate_limiter()
+        monkeypatch.setenv("RATE_LIMIT_WEBHOOK_PER_MIN", "2")
+        set_github_client(GitHubClient(webhook_secret=WEBHOOK_SECRET, api_token="fake"))
+
+        try:
+            app_client = TestClient(app)
+            payload = _make_pr_payload(action="closed")
+            body = json.dumps(payload).encode()
+            headers = {
+                "X-GitHub-Event": "pull_request",
+                "X-Hub-Signature-256": _sign_payload(body, WEBHOOK_SECRET),
+            }
+
+            for _ in range(2):
+                resp = app_client.post("/api/v1/github/webhook", content=body, headers=headers)
+                assert resp.status_code == 200
+
+            resp_limited = app_client.post("/api/v1/github/webhook", content=body, headers=headers)
+            assert resp_limited.status_code == 429
+            assert "Retry-After" in resp_limited.headers
+        finally:
+            reset_rate_limiter()
+            set_github_client(None)
+

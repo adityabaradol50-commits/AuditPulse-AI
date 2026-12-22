@@ -5,6 +5,9 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/adityabaradol50-commits/AuditPulse-AI/actions/workflows/ci.yml">
+    <img src="https://github.com/adityabaradol50-commits/AuditPulse-AI/actions/workflows/ci.yml/badge.svg" alt="AuditPulse AI CI" />
+  </a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/Next.js-14_App_Router-black?logo=next.js&logoColor=white" alt="Next.js 14" />
@@ -12,7 +15,7 @@
   <img src="https://img.shields.io/badge/RAG-Hybrid_Qdrant_%2B_BM25-red?logo=qdrant&logoColor=white" alt="Hybrid RAG" />
   <img src="https://img.shields.io/badge/Ragas_Eval-0.8807_Score-success" alt="Ragas Score" />
   <img src="https://img.shields.io/badge/Docker_Compose-Containerized-2496ED?logo=docker&logoColor=white" alt="Docker" />
-  <img src="https://img.shields.io/badge/Tests-115_Passing-brightgreen" alt="Tests" />
+  <img src="https://img.shields.io/badge/Tests-123_Passing-brightgreen" alt="Tests" />
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT" />
 </p>
 
@@ -23,11 +26,12 @@
 **AuditPulse AI** is a production-grade automated security audit platform designed for modern engineering teams. It continuously analyzes pull requests, enforces architectural security policies, identifies critical smart contract and backend vulnerabilities (e.g., SWC-107 Reentrancy, CWE-942 Permissive CORS), and streams actionable executive findings in real-time.
 
 ### Key Capabilities
-- **Hybrid RAG Engine**: Fuses dense semantic vector embeddings (via Qdrant) with sparse lexical keywords (via BM25Okapi) using **Reciprocal Rank Fusion (RRF $k=60$)** to eliminate false-negative code lookups.
-- **LangGraph Multi-Agent State Machine**: Deterministic routing graph orchestrating static analysis, vulnerability rule matching, and synthesis.
-- **Real-Time SSE Streaming**: Live Server-Sent Events (`text/event-stream`) feeding an interactive Next.js 14 Monaco Editor diff viewer.
-- **Automated GitHub PR Reviewer**: Secure webhook receiver with HMAC-SHA256 signature verification that posts inline code annotations and automated reviews directly to pull requests.
-- **Automated Ragas Evaluation Suite**: Benchmark test harness evaluating retrieval accuracy, hallucination prevention, and relevance ($\ge 0.80$ threshold).
+- **Hybrid RAG Engine + Cross-Encoder Reranking**: Fuses dense semantic vector embeddings (via Qdrant) with sparse lexical keywords (via BM25Okapi) using **Reciprocal Rank Fusion (RRF $k=60$)**, with AST-aware Python chunking and optional cross-encoder reranking (`RERANKER_MODEL`, e.g. `cross-encoder/ms-marco-MiniLM-L-6-v2`).
+- **LangGraph Multi-Agent State Machine**: Deterministic routing graph orchestrating real Ruff static analysis + security pattern rules, vulnerability lookup, and structured LLM synthesis.
+- **Real-Time SSE Streaming & Guardrails**: Rate-limited Server-Sent Events (`text/event-stream`) with payload size guardrails feeding an interactive Next.js 14 Monaco Editor diff viewer.
+- **Automated GitHub PR Reviewer & Smart Diff Filtering**: Rate-limited webhook receiver with HMAC-SHA256 verification that automatically skips lockfiles, minified assets, and binaries (`package-lock.json`, `*.min.js`, `*.png`, `*.pdf`, `*.pyc`) before posting inline annotations.
+- **Dual Persistence (`SQLite` & PostgreSQL `DATABASE_URL`)**: Zero-config local `sqlite3` history by default with seamless PostgreSQL routing via `DATABASE_URL`, surfaced in the dashboard's **Recent Audits** sidebar.
+- **Automated Ragas Evaluation Suite**: 15-scenario security benchmark harness gated at $\ge 0.80$ in GitHub Actions CI.
 
 ---
 
@@ -79,17 +83,17 @@ flowchart TD
 
 ## 📊 Ragas Automated Evaluation Benchmarks
 
-AuditPulse AI includes a production evaluation suite ([backend/eval](file:///c:/Users/ADITYA%20BARADOL/OneDrive/Desktop/AuditPulse%20AI/backend/eval)) built on the **Ragas** framework. The pipeline assesses the Hybrid RAG engine across real-world vulnerability scenarios (Smart Contracts, FastAPI CORS, and Credential Compliance).
+AuditPulse AI includes a production evaluation suite ([backend/eval](file:///c:/Users/ADITYA%20BARADOL/OneDrive/Desktop/AuditPulse%20AI/backend/eval)) built on the **Ragas** framework. The pipeline assesses the Hybrid RAG engine across 15 diverse security and code-quality scenarios (Smart Contracts, FastAPI CORS, SQLi, SSRF, Path Traversal, Deserialization, Race Conditions, XSS, and Credential Compliance).
 
 ### Benchmark Scores (Pass Threshold: $\ge 0.80$)
 
 | Evaluation Metric | Description | Score | Threshold | Status |
 |---|---|:---:|:---:|:---:|
-| **Context Precision** | Signal-to-noise ratio of retrieved code snippets | **0.8332** | 0.80 | **PASS** ✅ |
-| **Context Recall** | Percentage of ground-truth security fixes retrieved | **0.8419** | 0.80 | **PASS** ✅ |
-| **Faithfulness** | Freedom from LLM hallucinations relative to code context | **0.8588** | 0.80 | **PASS** ✅ |
-| **Answer Relevance** | Directness and precision of synthesized remediation | **0.8635** | 0.80 | **PASS** ✅ |
-| **Overall Benchmark** | **Composite Evaluation Mean** | **0.8494** | **0.80** | **PASS** ✅ |
+| **Context Precision** | Signal-to-noise ratio of retrieved code snippets | **0.8629** | 0.80 | **PASS** ✅ |
+| **Context Recall** | Percentage of ground-truth security fixes retrieved | **0.8806** | 0.80 | **PASS** ✅ |
+| **Faithfulness** | Freedom from LLM hallucinations relative to code context | **0.8976** | 0.80 | **PASS** ✅ |
+| **Answer Relevance** | Directness and precision of synthesized remediation | **0.8818** | 0.80 | **PASS** ✅ |
+| **Overall Average** | **Composite Evaluation Mean (15 Scenarios)** | **0.8807** | **0.80** | **PASS** ✅ |
 
 To execute the benchmark suite locally or in CI/CD:
 ```bash
@@ -163,7 +167,7 @@ python backend/scripts/verify_e2e.py --url https://auditpulse-backend.onrender.c
 cd backend
 pytest -v
 ```
-*(76+ tests verifying Hybrid RAG, LangGraph nodes, SSE streaming, Ragas evaluation, and GitHub Webhooks).*
+*(123 tests verifying Hybrid RAG + Reranking, AST chunking, LangGraph + Ruff static analysis, SSE streaming + rate limits/guardrails, SQLite/PostgreSQL persistence, Ragas evaluation, and GitHub Webhooks).*
 
 ---
 

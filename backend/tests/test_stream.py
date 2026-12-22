@@ -128,3 +128,33 @@ async def test_sse_stream_input_guardrails():
         assert resp_long_pr.status_code == 413
 
 
+@pytest.mark.anyio
+async def test_sse_stream_rate_limiting(monkeypatch):
+    """Verify POST /api/v1/agent/stream returns 429 Too Many Requests when limit is exceeded."""
+    from app.api.rate_limit import reset_rate_limiter
+
+    reset_rate_limiter()
+    monkeypatch.setenv("RATE_LIMIT_STREAM_PER_MIN", "2")
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            for _ in range(2):
+                resp = await client.post(
+                    "/api/v1/agent/stream",
+                    json={"query": "Explain reentrancy"},
+                )
+                assert resp.status_code == 200
+
+            resp_limited = await client.post(
+                "/api/v1/agent/stream",
+                json={"query": "Explain reentrancy"},
+            )
+            assert resp_limited.status_code == 429
+            assert "Retry-After" in resp_limited.headers
+    finally:
+        reset_rate_limiter()
+
+
+

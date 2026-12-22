@@ -431,4 +431,80 @@ def test_chunk_code_ast_syntax_error_fallback():
     assert chunks[0].end_line == 15
 
 
+@pytest.mark.anyio
+async def test_hybrid_retriever_reranker_reorders_candidates():
+    """Verify cross-encoder reranking scores fused RRF candidates and returns top k."""
+    chunks = [
+        CodeChunk(
+            chunk_id=f"doc_{i}",
+            content=f"def handler_{i}(): # security audit check token_{i}\n    pass",
+            file_path=f"src/mod_{i}.py",
+            start_line=1,
+            end_line=2,
+        )
+        for i in range(12)
+    ]
+
+    seen_counts = []
+
+    def mock_rerank_fn(query: str, passages: list[str]) -> list[float]:
+        seen_counts.append(len(passages))
+        # Give doc_9 the highest semantic relevance score
+        return [10.0 if "handler_9" in p else 0.1 for p in passages]
+
+    retriever = HybridRetriever(
+        qdrant_client=get_qdrant_client(in_memory=True),
+        collection_name="test_rerank_path",
+        embedding_dim=32,
+        rerank_fn=mock_rerank_fn,
+    )
+    await retriever.aindex(chunks)
+
+    results = await retriever.retrieve("security audit check", top_n=3)
+    assert len(results) == 3
+    assert seen_counts and seen_counts[0] >= 10
+    assert results[0].chunk_id == "doc_9"
+    assert results[0].score == pytest.approx(10.0)
+    assert "rrf_score" in results[0].metadata
+
+
+@pytest.mark.anyio
+async def test_hybrid_retriever_reranker_model_fallback_when_unavailable(monkeypatch):
+    """Verify RERANKER_MODEL falls back cleanly to RRF ordering when sentence_transformers is missing."""
+    from app.rag import retriever as retriever_mod
+
+    monkeypatch.setenv("RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+    monkeypatch.setattr(retriever_mod, "_load_cross_encoder", lambda name: None)
+
+    chunks = [
+        CodeChunk(
+            chunk_id="sec_doc",
+            content="function withdraw(uint amount) { msg.sender.call{value: amount}(''); }",
+            file_path="Vault.sol",
+            start_line=1,
+            end_line=2,
+        ),
+        CodeChunk(
+            chunk_id="ui_doc",
+            content="export function Button() { return <button />; }",
+            file_path="Button.tsx",
+            start_line=1,
+            end_line=2,
+        ),
+    ]
+
+    retriever = HybridRetriever(
+        qdrant_client=get_qdrant_client(in_memory=True),
+        collection_name="test_rerank_fallback",
+        embedding_dim=32,
+    )
+    await retriever.aindex(chunks)
+
+    results = await retriever.retrieve("withdraw msg.sender", top_n=2)
+    assert len(results) >= 1
+    assert results[0].chunk_id == "sec_doc"
+    assert "rrf_score" not in results[0].metadata
+
+
+
 
