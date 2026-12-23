@@ -144,7 +144,7 @@ async def verify_github_webhook(base_url: str | None = None) -> bool:
     """Send a signed pull_request.opened webhook payload."""
     print_step(2, "Simulating Signed GitHub Webhook Delivery (HMAC-SHA256)")
 
-    secret = "auditpulse_e2e_secret_9988"
+    secret =os.getenv("GITHUB_WEBHOOK_SECRET", "auditpulse_e2e_secret_9988")
     mock_payload = {
         "action": "opened",
         "pull_request": {
