@@ -21,6 +21,13 @@
 
 ---
 
+
+## Live Demo
+- **Web Dashboard (Vercel):** https://audit-pulse-ai.vercel.app
+- **Backend API & Docs (Render):** https://auditpulse-ai-x194.onrender.com/docs
+
+> *Note: Render's free tier spins down after inactivity, so the first request may take ~30–60 seconds to wake up.*
+
 ## 📖 Overview
 
 **AuditPulse AI** is a production-grade automated security audit platform designed for modern engineering teams. It continuously analyzes pull requests, enforces architectural security policies, identifies critical smart contract and backend vulnerabilities (e.g., SWC-107 Reentrancy, CWE-942 Permissive CORS), and streams actionable executive findings in real-time.
