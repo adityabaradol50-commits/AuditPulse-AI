@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Shield,
   Activity,
@@ -13,6 +13,9 @@ import {
   Terminal,
   FileCode2,
   Sparkles,
+  Copy,
+  Download,
+  Check,
 } from "lucide-react";
 
 export interface StreamEvent {
@@ -80,6 +83,51 @@ export const AgentStreamViewer: React.FC<AgentStreamViewerProps> = ({
   const isBranchActive =
     activeNode === "static_analysis_node" || activeNode === "retriever_node";
   const isSynthesisActive = activeNode === "synthesis_node";
+  const reportReady = !isStreaming && finalReport.length > 0;
+
+  const [copied, setCopied] = useState(false);
+  const copyResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [finalReport]);
+
+  useEffect(() => {
+    return () => {
+      if (copyResetRef.current) {
+        clearTimeout(copyResetRef.current);
+      }
+    };
+  }, []);
+
+  const copyReport = async () => {
+    if (!reportReady) return;
+    try {
+      await navigator.clipboard.writeText(finalReport);
+      setCopied(true);
+      if (copyResetRef.current) {
+        clearTimeout(copyResetRef.current);
+      }
+      copyResetRef.current = setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  const downloadReport = () => {
+    if (!reportReady) return;
+    const blob = new Blob([finalReport], {
+      type: "text/markdown;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "auditpulse-report.md";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-slate-950/60 p-4 space-y-4">
@@ -284,11 +332,42 @@ export const AgentStreamViewer: React.FC<AgentStreamViewerProps> = ({
               <FileCode2 className="h-4 w-4 text-cyan-400" />
               Synthesized Audit Report
             </span>
-            {isStreaming && (
-              <span className="text-[10px] text-cyan-400 animate-pulse">
-                Rendering...
-              </span>
-            )}
+            <div className="flex items-center gap-1.5">
+              {reportReady && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void copyReport()}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950/70 px-2 py-1 text-[11px] font-medium normal-case tracking-normal text-slate-200 transition hover:border-cyan-500/50 hover:text-cyan-200"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-400" />
+                        Copied!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        Copy Markdown
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadReport}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950/70 px-2 py-1 text-[11px] font-medium normal-case tracking-normal text-slate-200 transition hover:border-cyan-500/50 hover:text-cyan-200"
+                  >
+                    <Download className="h-3 w-3" />
+                    Download .md
+                  </button>
+                </>
+              )}
+              {isStreaming && (
+                <span className="text-[10px] text-cyan-400 animate-pulse">
+                  Rendering...
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto pt-3 text-xs text-slate-300 leading-relaxed font-sans space-y-3">

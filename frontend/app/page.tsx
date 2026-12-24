@@ -33,6 +33,33 @@ interface AuditHistoryItem {
 const getApiBase = () =>
   (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
+interface SampleAudit {
+  id: string;
+  label: string;
+  query: string;
+}
+
+const SAMPLE_AUDITS: SampleAudit[] = [
+  {
+    id: "solidity-reentrancy",
+    label: "Solidity Reentrancy Bug",
+    query:
+      "Analyze https://github.com/AuditPulse-AI/contracts/pull/42 for reentrancy and state-ordering flaws in withdraw(). Check whether the external call is made before the balance is updated.",
+  },
+  {
+    id: "fastapi-cors",
+    label: "FastAPI CORS Misconfig",
+    query:
+      'Audit this FastAPI backend for a CORS misconfiguration: CORSMiddleware is configured with allow_origins=["*"] and allow_credentials=True. Identify the credential and CSRF risk and recommend a locked-down origin list.',
+  },
+  {
+    id: "sql-injection",
+    label: "SQL Injection PR",
+    query:
+      "Check this Python endpoint for SQL injection. It builds a raw f-string SQL query and executes it directly: cursor.execute(f\"SELECT * FROM users WHERE email = '{email}'\"). Confirm the injection path and recommend a parameterized query.",
+  },
+];
+
 // Dynamically load Monaco Editor
 const Editor = dynamic(() => import("@monaco-editor/react"), { ssr: false });
 
@@ -355,6 +382,12 @@ export default function Home() {
     }
   };
 
+  const runSampleAudit = (query: string) => {
+    if (isStreaming) return;
+    setQueryInput(query);
+    void startAuditStream(query);
+  };
+
   const togglePatch = () => {
     if (isPatched) {
       setCode(VULNERABLE_CODE);
@@ -426,39 +459,58 @@ export default function Home() {
       </header>
 
       {/* Query Bar & Presets */}
-      <div className="flex items-center justify-between border-b border-slate-800/80 bg-slate-900/40 px-6 py-2 gap-4">
-        <div className="flex flex-1 items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs">
-          <GitPullRequest className="h-4 w-4 text-cyan-400" />
-          <input
-            type="text"
-            value={queryInput}
-            onChange={(e) => setQueryInput(e.target.value)}
-            placeholder="Enter a GitHub PR URL (e.g. https://github.com/org/repo/pull/42) or security query..."
-            className="flex-1 bg-transparent text-slate-200 placeholder-slate-500 outline-none font-mono text-[12px]"
-          />
+      <div className="flex flex-col gap-2 border-b border-slate-800/80 bg-slate-900/40 px-6 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] uppercase tracking-wider text-slate-500">
+            Try Sample
+          </span>
+          {SAMPLE_AUDITS.map((sample) => (
+            <button
+              key={sample.id}
+              type="button"
+              disabled={isStreaming}
+              onClick={() => runSampleAudit(sample.query)}
+              className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-[11px] font-medium text-cyan-200 transition hover:border-cyan-400/60 hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {sample.label}
+            </button>
+          ))}
         </div>
 
-        {/* Quick Presets */}
-        <div className="flex items-center gap-2 text-xs">
-          <span className="text-[11px] text-slate-500 uppercase tracking-wider">Presets:</span>
-          <button
-            onClick={() => {
-              setQueryInput("Perform audit on https://github.com/AuditPulse-AI/contracts/pull/42");
-              startAuditStream("Perform audit on https://github.com/AuditPulse-AI/contracts/pull/42");
-            }}
-            className="rounded border border-slate-800 bg-slate-800/50 px-2 py-1 text-[11px] text-slate-300 hover:border-cyan-500 hover:text-cyan-300 transition"
-          >
-            PR #42 (Reentrancy)
-          </button>
-          <button
-            onClick={() => {
-              setQueryInput("How does the withdraw function manage state ordering?");
-              startAuditStream("How does the withdraw function manage state ordering?");
-            }}
-            className="rounded border border-slate-800 bg-slate-800/50 px-2 py-1 text-[11px] text-slate-300 hover:border-cyan-500 hover:text-cyan-300 transition"
-          >
-            RAG Query (State Ordering)
-          </button>
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-1 items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs">
+            <GitPullRequest className="h-4 w-4 text-cyan-400" />
+            <input
+              type="text"
+              value={queryInput}
+              onChange={(e) => setQueryInput(e.target.value)}
+              placeholder="Enter a GitHub PR URL (e.g. https://github.com/org/repo/pull/42) or security query..."
+              className="flex-1 bg-transparent text-slate-200 placeholder-slate-500 outline-none font-mono text-[12px]"
+            />
+          </div>
+
+          {/* Quick Presets */}
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-[11px] text-slate-500 uppercase tracking-wider">Presets:</span>
+            <button
+              onClick={() => {
+                setQueryInput("Perform audit on https://github.com/AuditPulse-AI/contracts/pull/42");
+                startAuditStream("Perform audit on https://github.com/AuditPulse-AI/contracts/pull/42");
+              }}
+              className="rounded border border-slate-800 bg-slate-800/50 px-2 py-1 text-[11px] text-slate-300 hover:border-cyan-500 hover:text-cyan-300 transition"
+            >
+              PR #42 (Reentrancy)
+            </button>
+            <button
+              onClick={() => {
+                setQueryInput("How does the withdraw function manage state ordering?");
+                startAuditStream("How does the withdraw function manage state ordering?");
+              }}
+              className="rounded border border-slate-800 bg-slate-800/50 px-2 py-1 text-[11px] text-slate-300 hover:border-cyan-500 hover:text-cyan-300 transition"
+            >
+              RAG Query (State Ordering)
+            </button>
+          </div>
         </div>
       </div>
 
